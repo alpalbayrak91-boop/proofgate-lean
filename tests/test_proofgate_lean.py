@@ -116,5 +116,86 @@ class TestProofgateLean(unittest.TestCase):
             self.assertEqual(rep["verdict"], "REJECT")
 
 
+    def test_non_lake_git_repo_transitive_macro_and_sarif_location(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / ".git").mkdir()
+            formal = repo / "formal"
+            formal.mkdir()
+            (formal / "LeafMacro.lean").write_text(
+                "set_option autoImplicit false\n"
+                "-- forbidden macro on line 3\n"
+                "macro \"sneaky_macro\" : tactic => `(tactic| omega)\n",
+                encoding="utf-8",
+            )
+            (formal / "Mid.lean").write_text(
+                "import formal.LeafMacro\n"
+                "set_option autoImplicit false\n"
+                "theorem mid_ok : True := trivial\n",
+                encoding="utf-8",
+            )
+            entry = formal / "Main.lean"
+            entry.write_text(
+                "import formal.Mid\n"
+                "set_option autoImplicit false\n"
+                "theorem main_ok : True := trivial\n",
+                encoding="utf-8",
+            )
+            sarif_path = repo / "out.sarif"
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = main(["check", str(entry), "--strict", "--no-print-axioms", "--sarif-out", str(sarif_path)])
+            self.assertEqual(rc, 1, msg=buf.getvalue())
+            self.assertTrue(sarif_path.is_file(), "SARIF file must be written on REJECT")
+            doc = json.loads(sarif_path.read_text(encoding="utf-8"))
+            self.assertEqual(doc["version"], "2.1.0")
+            results = doc["runs"][0]["results"]
+            self.assertGreaterEqual(len(results), 1)
+            macro_hits = [
+                r for r in results
+                if any(
+                    loc.get("physicalLocation", {}).get("artifactLocation", {}).get("uri") == "formal/LeafMacro.lean"
+                    and loc.get("physicalLocation", {}).get("region", {}).get("startLine") == 3
+                    for loc in r.get("locations", [])
+                )
+            ]
+            self.assertGreaterEqual(len(macro_hits), 1, msg=f"Unexpected SARIF results: {results}")
+            self.assertTrue(macro_hits[0].get("ruleId"), "SARIF finding must include ruleId")
+
+    def test_non_lake_git_repo_sibling_import_and_nested_lake_priority(self) -> None:
+        from proofgate_lean.lean_import_scanner import discover_project_root
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / ".git").mkdir()
+            formal = repo / "formal"
+            formal.mkdir()
+            (formal / "CleanLeaf.lean").write_text(
+                "set_option autoImplicit false\ntheorem leaf_ok : True := trivial\n",
+                encoding="utf-8",
+            )
+            sibling_main = formal / "SiblingMain.lean"
+            sibling_main.write_text(
+                "import CleanLeaf\nset_option autoImplicit false\ntheorem ok : True := trivial\n",
+                encoding="utf-8",
+            )
+            rep = scan_lean_transitive_imports(
+                sibling_main,
+                entry_source=sibling_main.read_text(encoding="utf-8"),
+                check_kwargs={"strict": True, "require_print_axioms": False},
+            )
+            self.assertEqual(rep["verdict"], "ACCEPT", msg=str(rep))
+            self.assertIn("formal/CleanLeaf.lean", rep["scanned_files"])
+
+            subpkg = repo / "subpkg"
+            subpkg.mkdir()
+            (subpkg / "lakefile.toml").write_text("name = \"subpkg\"\n", encoding="utf-8")
+            sub_main = subpkg / "Main.lean"
+            sub_main.write_text("theorem ok : True := trivial\n", encoding="utf-8")
+            discovered, err = discover_project_root(sub_main)
+            self.assertIsNone(err)
+            self.assertEqual(discovered, subpkg.resolve())
+
+
 if __name__ == "__main__":
     unittest.main()

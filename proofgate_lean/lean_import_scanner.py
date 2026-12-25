@@ -290,6 +290,9 @@ def discover_project_root(
             marker_path = candidate / marker
             if marker_path.exists():
                 return candidate.resolve(), None
+    for candidate in (cur, *cur.parents):
+        if (candidate / ".git").exists():
+            return candidate.resolve(), None
     return cur, None
 
 
@@ -493,8 +496,15 @@ def scan_lean_transitive_imports(
             "scope_note": "Transitive import scan aborted due to invalid project root.",
         }
 
-    src_dirs = _discover_lake_src_dirs(root)
+    src_dirs_list = list(_discover_lake_src_dirs(root))
     entry_resolved = entry_path.resolve()
+    try:
+        entry_parent_rel = entry_resolved.parent.relative_to(root).as_posix()
+        if entry_parent_rel and entry_parent_rel != "." and entry_parent_rel not in src_dirs_list:
+            src_dirs_list.append(entry_parent_rel)
+    except ValueError:
+        pass
+    src_dirs = tuple(src_dirs_list)
     entry_uri = _safe_rel_uri(entry_resolved, root)
 
     helper_kwargs = dict(check_kwargs or {})

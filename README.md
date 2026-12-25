@@ -36,13 +36,26 @@ Exit code is `0` on `ACCEPT` and `1` on `REJECT`.
 
 ## GitHub Action
 
+Include `if: always()` on the SARIF upload step so violations are still published to GitHub Code Scanning when `proofgate-lean` fails the job (exit code `1`):
+
 ```yaml
-- uses: alpalbayrak91-boop/proofgate-lean@v0.1.0
-  with:
-    file: Main.lean
-    strict: "true"
-    no-print-axioms: "true"
-    sarif-out: proofgate-lean.sarif
+permissions:
+  contents: read
+  security-events: write
+
+steps:
+  - uses: actions/checkout@v4
+  - uses: alpalbayrak91-boop/proofgate-lean@v0.1.0
+    with:
+      file: Main.lean
+      strict: "true"
+      no-print-axioms: "true"
+      sarif-out: proofgate-lean.sarif
+  - name: Upload SARIF to GitHub Code Scanning
+    if: always() && hashFiles('proofgate-lean.sarif') != ''
+    uses: github/codeql-action/upload-sarif@v3
+    with:
+      sarif_file: proofgate-lean.sarif
 ```
 
 ## License
