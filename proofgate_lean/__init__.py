@@ -12,7 +12,7 @@ from .lean_gate import (
 from .lean_import_scanner import scan_lean_transitive_imports
 from .sarif_export import export_sarif, findings_from_gate_result
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "__version__",

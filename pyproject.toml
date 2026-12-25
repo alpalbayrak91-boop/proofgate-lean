@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "proofgate-lean"
-version = "0.1.0"
+version = "0.1.1"
 description = "Lean 4 pre-build static policy gate with transitive local import scanning and SARIF 2.1.0 output"
 readme = "README.md"
-license = "MIT"
+license = {text = "MIT"}
 requires-python = ">=3.10"
 authors = [
     {name = "Alp Albayrak"}

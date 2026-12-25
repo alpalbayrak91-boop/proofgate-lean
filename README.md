@@ -45,7 +45,7 @@ permissions:
 
 steps:
   - uses: actions/checkout@v4
-  - uses: alpalbayrak91-boop/proofgate-lean@v0.1.0
+  - uses: alpalbayrak91-boop/proofgate-lean@v0.1.1
     with:
       file: Main.lean
       strict: "true"

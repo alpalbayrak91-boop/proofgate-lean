@@ -21,7 +21,7 @@ from proofgate_lean.cli import main
 
 class TestProofgateLean(unittest.TestCase):
     def test_version(self) -> None:
-        self.assertEqual(__version__, "0.1.0")
+        self.assertEqual(__version__, "0.1.1")
 
     def test_compound_and_multiline_command_elab_rejected(self) -> None:
         for snippet in (
@@ -195,6 +195,16 @@ class TestProofgateLean(unittest.TestCase):
             discovered, err = discover_project_root(sub_main)
             self.assertIsNone(err)
             self.assertEqual(discovered, subpkg.resolve())
+
+
+    def test_release_version_parity(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        pyproject = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+        readme = (repo_root / "README.md").read_text(encoding="utf-8")
+        changelog = (repo_root / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertIn(f'version = "{__version__}"', pyproject)
+        self.assertIn(f"@v{__version__}", readme)
+        self.assertIn(f"## [{__version__}]", changelog)
 
 
 if __name__ == "__main__":
