@@ -19,6 +19,13 @@ Fast, zero-dependency Lean 4 pre-build static policy gate with fail-closed trans
 ## Install
 
 ```bash
+# Install directly from the v0.1.1 GitHub release tag (works today while PyPI publishing is pending):
+pip install "git+https://github.com/alpalbayrak91-boop/proofgate-lean@v0.1.1"
+
+# Or without git (e.g. minimal python:3.11-slim containers):
+pip install "https://github.com/alpalbayrak91-boop/proofgate-lean/archive/refs/tags/v0.1.1.tar.gz"
+
+# PyPI (once published):
 pip install proofgate-lean
 ```
 
