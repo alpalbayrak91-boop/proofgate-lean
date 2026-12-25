@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "proofgate-lean"
+version = "0.1.0"
+description = "Lean 4 pre-build static policy gate with transitive local import scanning and SARIF 2.1.0 output"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [
+    {name = "Alp Albayrak"}
+]
+keywords = ["lean4", "formal-verification", "static-analysis", "sarif", "ci"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/alpalbayrak91-boop/proofgate-lean"
+Repository = "https://github.com/alpalbayrak91-boop/proofgate-lean"
+Issues = "https://github.com/alpalbayrak91-boop/proofgate-lean/issues"
+
+[project.scripts]
+proofgate-lean = "proofgate_lean.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["proofgate_lean*"]

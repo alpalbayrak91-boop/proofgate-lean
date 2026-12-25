@@ -1,0 +1,47 @@
+name: "proofgate-lean"
+description: "Lean 4 pre-build static policy gate with transitive import scanning and SARIF 2.1.0 output"
+inputs:
+  file:
+    description: "Path to the entry Lean 4 (.lean) file to audit"
+    required: true
+  strict:
+    description: "Enable --strict mode (true/false)"
+    required: false
+    default: "true"
+  no-print-axioms:
+    description: "Pass --no-print-axioms (true/false)"
+    required: false
+    default: "true"
+  scan-imports:
+    description: "Scan local transitive imports (true/false)"
+    required: false
+    default: "true"
+  sarif-out:
+    description: "Path to write SARIF 2.1.0 output"
+    required: false
+    default: "proofgate-lean.sarif"
+  python-version:
+    description: "Python version to use"
+    required: false
+    default: "3.11"
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+    - name: Run proofgate-lean
+      shell: bash
+      env:
+        PG_FILE: ${{ inputs.file }}
+        PG_STRICT: ${{ inputs.strict }}
+        PG_NO_PRINT_AXIOMS: ${{ inputs.no-print-axioms }}
+        PG_SCAN_IMPORTS: ${{ inputs.scan-imports }}
+        PG_SARIF_OUT: ${{ inputs.sarif-out }}
+      run: |
+        python3 -m pip install --no-deps --no-build-isolation "${GITHUB_ACTION_PATH}"
+        ARGS=(check "${PG_FILE}" --format text --sarif-out "${PG_SARIF_OUT}")
+        if [ "${PG_STRICT}" = "true" ]; then ARGS+=(--strict); fi
+        if [ "${PG_NO_PRINT_AXIOMS}" = "true" ]; then ARGS+=(--no-print-axioms); fi
+        if [ "${PG_SCAN_IMPORTS}" = "false" ]; then ARGS+=(--no-scan-imports); fi
+        proofgate-lean "${ARGS[@]}"

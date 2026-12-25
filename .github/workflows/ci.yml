@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-wheel:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run unit tests
+        run: python -O -B -W error -m unittest discover -s tests -v
+      - name: Build wheel & sdist and verify metadata
+        run: |
+          python -m pip install --upgrade build twine
+          python -m build
+          twine check dist/*
+      - name: Clean venv wheel install smoke test (CLI + SARIF 2.1.0)
+        run: |
+          python -m venv /tmp/pg-lean-venv
+          /tmp/pg-lean-venv/bin/pip install dist/proofgate_lean-*.whl
+          /tmp/pg-lean-venv/bin/proofgate-lean --version
+          python - << 'PY'
+          import json, subprocess, tempfile
+          from pathlib import Path
+          with tempfile.TemporaryDirectory() as d:
+              p = Path(d)
+              (p / "Good.lean").write_text("set_option autoImplicit false\ntheorem ok (n : Nat) : n = n := rfl\n", encoding="utf-8")
+              sarif = p / "good.sarif"
+              r = subprocess.run(["/tmp/pg-lean-venv/bin/proofgate-lean", "check", str(p / "Good.lean"), "--strict", "--no-print-axioms", "--sarif-out", str(sarif)], capture_output=True, text=True)
+              assert r.returncode == 0, r.stdout + r.stderr
+              doc = json.loads(sarif.read_text(encoding="utf-8"))
+              assert doc["version"] == "2.1.0" and doc["runs"][0]["results"] == []
+              (p / "Bad.lean").write_text("set_option autoImplicit false\n@[inline, command_elab x]\ndef s : Nat := 1\ntheorem ok (n : Nat) : n = n := rfl\n", encoding="utf-8")
+              r2 = subprocess.run(["/tmp/pg-lean-venv/bin/proofgate-lean", "check", str(p / "Bad.lean"), "--strict", "--no-print-axioms", "--format", "sarif"], capture_output=True, text=True)
+              assert r2.returncode == 1
+              doc2 = json.loads(r2.stdout)
+              assert doc2["version"] == "2.1.0" and len(doc2["runs"][0]["results"]) >= 1
+          print("WHEEL_SMOKE_OK")
+          PY
