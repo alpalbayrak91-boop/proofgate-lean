@@ -207,5 +207,46 @@ class TestProofgateLean(unittest.TestCase):
         self.assertIn(f"## [{__version__}]", changelog)
 
 
+
+    def test_file_read_error_honors_sarif_text_and_sarif_out(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing = root / 'Missing.lean'
+            sarif_out = root / 'missing.sarif'
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = main(['check', str(missing), '--format', 'sarif', '--sarif-out', str(sarif_out)])
+            self.assertEqual(rc, 1)
+            doc = json.loads(buf.getvalue())
+            self.assertEqual(doc.get('version'), '2.1.0')
+            self.assertGreaterEqual(len(doc['runs'][0]['results']), 1)
+            self.assertTrue(sarif_out.is_file())
+            self.assertEqual(json.loads(sarif_out.read_text(encoding='utf-8')).get('version'), '2.1.0')
+
+            buf_txt = io.StringIO()
+            with redirect_stdout(buf_txt):
+                rc_txt = main(['check', str(missing), '--format', 'text'])
+            self.assertEqual(rc_txt, 1)
+            self.assertIn('REJECT_FILE_READ_ERROR', buf_txt.getvalue())
+            self.assertNotIn('{', buf_txt.getvalue())
+
+    def test_single_line_implemented_by_dedup_pg_lean_013(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / 'ImplBy.lean'
+            bad.write_text('@[implemented_by id]' + chr(10) + 'def f (x : Nat) : Nat := x' + chr(10), encoding='utf-8')
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = main(['check', str(bad), '--strict', '--no-print-axioms', '--format', 'sarif'])
+            self.assertEqual(rc, 1)
+            doc = json.loads(buf.getvalue())
+            pg013 = [r for r in doc['runs'][0]['results'] if r.get('ruleId') == 'PG-LEAN-013']
+            self.assertEqual(len(pg013), 1, msg=f'Expected 1 PG-LEAN-013, got {len(pg013)}')
+
+    def test_readme_includes_github_tag_install_fallback(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        readme = (repo_root / 'README.md').read_text(encoding='utf-8')
+        self.assertIn(f'git+https://github.com/alpalbayrak91-boop/proofgate-lean@v{__version__}', readme)
+
+
 if __name__ == "__main__":
     unittest.main()

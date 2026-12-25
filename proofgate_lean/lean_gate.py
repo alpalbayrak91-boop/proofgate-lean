@@ -2594,15 +2594,16 @@ def check_lean_source(
         _add_span("REJECT_UNSAFE_LEAN_ATTRIBUTE", f"Type-checker bypass or unsafe primitive detected: {m_lc.group(0)}", m_lc.start(), m_lc.end())
 
     attr_entries = iter_lean_attribute_entries(code_only)
-    for attr_head, attr_s, attr_e in attr_entries:
-        if attr_head in _UNSAFE_LEAN_ATTR_HEADS:
-            _add_span(
-                "REJECT_UNSAFE_LEAN_ATTRIBUTE",
-                f"Unsafe Lean attribute detected in attribute block: {attr_head}",
-                attr_s,
-                attr_e,
-            )
-            break
+    if not m_ext:
+        for attr_head, attr_s, attr_e in attr_entries:
+            if attr_head in _UNSAFE_LEAN_ATTR_HEADS:
+                _add_span(
+                    "REJECT_UNSAFE_LEAN_ATTRIBUTE",
+                    f"Unsafe Lean attribute detected in attribute block: {attr_head}",
+                    attr_s,
+                    attr_e,
+                )
+                break
 
     if strict:
         m_meta_exp = re.search(

@@ -114,6 +114,40 @@ def _format_text(payload: Dict[str, Any], path: Path) -> str:
     return "\n".join(lines)
 
 
+def _emit_output(
+    out_payload: Dict[str, Any],
+    target: Path,
+    args: argparse.Namespace,
+    *,
+    source: str = "",
+    source_by_uri: Optional[Dict[str, str]] = None,
+) -> int:
+    sarif_obj: Optional[Dict[str, Any]] = None
+    if args.format == "sarif" or args.sarif_out is not None:
+        sarif_findings = findings_from_gate_result(
+            out_payload,
+            artifact_uri=str(target),
+            source=source,
+            source_by_uri=source_by_uri,
+        )
+        sarif_obj = export_sarif(
+            sarif_findings,
+            tool_version=__version__,
+        )
+        if args.sarif_out is not None:
+            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
+            args.sarif_out.write_text(json.dumps(sarif_obj, indent=2) + chr(10), encoding="utf-8")
+
+    if args.format == "sarif" and sarif_obj is not None:
+        print(json.dumps(sarif_obj, indent=2))
+    elif args.format == "text":
+        print(_format_text(out_payload, target))
+    else:
+        print(json.dumps(out_payload, indent=2))
+
+    return 0 if out_payload.get("verdict") == "ACCEPT" else 1
+
+
 def _run_check(args: argparse.Namespace) -> int:
     target: Path = args.path
     try:
@@ -125,8 +159,7 @@ def _run_check(args: argparse.Namespace) -> int:
             "violations": ["REJECT_FILE_READ_ERROR"],
             "findings": [{"code": "REJECT_FILE_READ_ERROR", "message": str(exc), "line": 1}],
         }
-        print(json.dumps(err_payload, indent=2))
-        return 1
+        return _emit_output(err_payload, target, args)
 
     check_kwargs: Dict[str, Any] = {
         "require_auto_implicit_false": bool(args.auto_implicit_false),
@@ -165,30 +198,7 @@ def _run_check(args: argparse.Namespace) -> int:
                 out_payload["primary_code"] = str(imp_rep["primary_code"])
             out_payload["findings"] = [*(out_payload.get("findings") or []), *(imp_rep.get("findings") or [])]
 
-    sarif_obj: Optional[Dict[str, Any]] = None
-    if args.format == "sarif" or args.sarif_out is not None:
-        sarif_findings = findings_from_gate_result(
-            out_payload,
-            artifact_uri=str(target),
-            source=src,
-            source_by_uri=source_by_uri,
-        )
-        sarif_obj = export_sarif(
-            sarif_findings,
-            tool_version=__version__,
-        )
-        if args.sarif_out is not None:
-            args.sarif_out.parent.mkdir(parents=True, exist_ok=True)
-            args.sarif_out.write_text(json.dumps(sarif_obj, indent=2) + "\n", encoding="utf-8")
-
-    if args.format == "sarif" and sarif_obj is not None:
-        print(json.dumps(sarif_obj, indent=2))
-    elif args.format == "text":
-        print(_format_text(out_payload, target))
-    else:
-        print(json.dumps(out_payload, indent=2))
-
-    return 0 if out_payload.get("verdict") == "ACCEPT" else 1
+    return _emit_output(out_payload, target, args, source=src, source_by_uri=source_by_uri)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
