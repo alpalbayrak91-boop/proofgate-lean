@@ -59,6 +59,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Disable G30 polarity/junk guard checks.",
     )
     p_check.add_argument(
+        "--check-spec-bridge",
+        action="store_true",
+        help="Enable SpecBridge orphan Bool-proxy audit (requires declarative non-Bool Prop sink).",
+    )
+    p_check.add_argument(
         "--no-scan-imports",
         action="store_true",
         help="Disable transitive local import scanning (scans local imports by default).",
@@ -162,12 +167,13 @@ def _run_check(args: argparse.Namespace) -> int:
         return _emit_output(err_payload, target, args)
 
     check_kwargs: Dict[str, Any] = {
-        "require_auto_implicit_false": bool(args.auto_implicit_false),
+        "require_auto_implicit_false": bool(args.auto_implicit_false) or bool(args.strict),
         "check_vacuity": not bool(args.no_vacuity),
         "check_g30_polarity_junk": not bool(args.no_g30_polarity_junk),
         "check_v134_setoption": not bool(args.no_v134_setoption),
+        "check_spec_bridge": bool(args.check_spec_bridge),
         "lean_cli_flags": HARDENED_LEAN_CLI_FLAGS,
-        "auto_implicit_enforced_by_cli": not bool(args.auto_implicit_false),
+        "auto_implicit_enforced_by_cli": False,
         "strict": bool(args.strict),
     }
     res = check_lean_source(

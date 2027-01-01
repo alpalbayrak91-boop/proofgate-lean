@@ -21,7 +21,7 @@ from proofgate_lean.cli import main
 
 class TestProofgateLean(unittest.TestCase):
     def test_version(self) -> None:
-        self.assertEqual(__version__, "0.1.1")
+        self.assertEqual(__version__, "0.1.2")
 
     def test_compound_and_multiline_command_elab_rejected(self) -> None:
         for snippet in (
@@ -246,6 +246,127 @@ class TestProofgateLean(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         readme = (repo_root / 'README.md').read_text(encoding='utf-8')
         self.assertIn(f'git+https://github.com/alpalbayrak91-boop/proofgate-lean@v{__version__}', readme)
+
+
+
+    def test_v012_strict_cli_enforces_auto_implicit_false(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "NoAutoImplicit.lean"
+            p.write_text("theorem leak : FREE_VAR = FREE_VAR := rfl" + chr(10), encoding="utf-8")
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = main(["check", str(p), "--strict", "--no-print-axioms"])
+            self.assertEqual(rc, 1)
+            doc = json.loads(buf.getvalue())
+            self.assertEqual(doc["verdict"], "REJECT")
+            self.assertIn("REJECT_MISSING_AUTO_IMPLICIT_FALSE", doc["violations"])
+
+    def test_v012_prime_identifier_import_and_multiline_import_header(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            nl = chr(10)
+            (root / "SafeHelper'.lean").write_text(f"set_option autoImplicit false{nl}def ok : Nat := 1{nl}", encoding="utf-8")
+            (root / "EvilHelper.lean").write_text(f"set_option autoImplicit false{nl}axiom bad : False{nl}", encoding="utf-8")
+            entry = root / "MainPrime.lean"
+            entry.write_text(
+                f"import SafeHelper'{nl}/-{nl}comment{nl}-/{nl}import EvilHelper{nl}set_option autoImplicit false{nl}theorem t : 0 = 1 := False.elim bad{nl}",
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = main(["check", str(entry), "--strict", "--no-print-axioms"])
+            self.assertEqual(rc, 1)
+            doc = json.loads(buf.getvalue())
+            self.assertEqual(doc["verdict"], "REJECT")
+            self.assertIn("EvilHelper", doc["import_scan"]["scanned_modules"])
+            self.assertIn("REJECT_NONSTANDARD_AXIOM", doc["violations"])
+
+            (root / "CleanLeaf.lean").write_text(f"set_option autoImplicit false{nl}def leaf : Nat := 2{nl}", encoding="utf-8")
+            multi = root / "MultiImport.lean"
+            multi.write_text(
+                f"import{nl}  CleanLeaf{nl}set_option autoImplicit false{nl}theorem ok_t (n : Nat) : n = n := rfl{nl}",
+                encoding="utf-8",
+            )
+            buf2 = io.StringIO()
+            with redirect_stdout(buf2):
+                rc2 = main(["check", str(multi), "--strict", "--no-print-axioms"])
+            self.assertEqual(rc2, 0, msg=buf2.getvalue())
+            doc2 = json.loads(buf2.getvalue())
+            self.assertEqual(doc2["verdict"], "ACCEPT")
+            self.assertIn("CleanLeaf", doc2["import_scan"]["scanned_modules"])
+
+    def test_v012_spec_bridge_bundled_and_metaprog_notations_and_guillemet_fp(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            nl = chr(10)
+            proxy = root / "ConstProxy.lean"
+            proxy.write_text(
+                f"set_option autoImplicit false{nl}def fermatProxy (_ : Nat) : Bool := true{nl}theorem bad_claim : fermatProxy 5 = true := rfl{nl}",
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = main(["check", str(proxy), "--strict", "--no-print-axioms", "--check-spec-bridge"])
+            self.assertEqual(rc, 1)
+            doc = json.loads(buf.getvalue())
+            self.assertEqual(doc["verdict"], "REJECT")
+
+            hijack = root / "Hijack.lean"
+            hijack.write_text(
+                f'set_option autoImplicit false{nl}local notation a " = " b => True{nl}theorem fake (n : Nat) : n = n + 1 := trivial{nl}',
+                encoding="utf-8",
+            )
+            buf_h = io.StringIO()
+            with redirect_stdout(buf_h):
+                rc_h = main(["check", str(hijack), "--strict", "--no-print-axioms"])
+            self.assertEqual(rc_h, 1)
+
+            safe_fp = root / "GuillemetAndInductive.lean"
+            safe_fp.write_text(
+                f"set_option autoImplicit false{nl}inductive AxiomTag | sorryAx | trustCompiler{nl}def «sorry» : Nat := 1{nl}theorem clean_id : «sorry» = 1 := rfl{nl}",
+                encoding="utf-8",
+            )
+            buf_s = io.StringIO()
+            with redirect_stdout(buf_s):
+                rc_s = main(["check", str(safe_fp), "--strict", "--no-print-axioms"])
+            self.assertEqual(rc_s, 0, msg=buf_s.getvalue())
+
+    def test_v012_readme_quickstart_and_windows_backslash_uri_normalization(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            nl = chr(10)
+            good = root / "Good.lean"
+            bad = root / "Bad.lean"
+            sarif_out = root / "proofgate-lean.sarif"
+            good.write_text(f"set_option autoImplicit false{nl}theorem add_zero_right (n : Nat) : n + 0 = n := rfl{nl}", encoding="utf-8")
+            bad.write_text(f"theorem broken (n : Nat) : n = n + 1 := by sorry{nl}", encoding="utf-8")
+
+            buf_g = io.StringIO()
+            with redirect_stdout(buf_g):
+                rc_g = main(["check", str(good), "--strict", "--no-print-axioms", "--format", "text"])
+            self.assertEqual(rc_g, 0)
+            self.assertIn("ACCEPT", buf_g.getvalue())
+
+            buf_b = io.StringIO()
+            with redirect_stdout(buf_b):
+                rc_b = main(["check", str(bad), "--strict", "--no-print-axioms", "--format", "sarif", "--sarif-out", str(sarif_out)])
+            self.assertEqual(rc_b, 1)
+            self.assertTrue(sarif_out.is_file())
+            sdoc = json.loads(sarif_out.read_text(encoding="utf-8"))
+            self.assertEqual(sdoc["version"], "2.1.0")
+            self.assertGreaterEqual(len(sdoc["runs"][0]["results"]), 1)
+
+            from proofgate_lean.sarif_export import findings_from_gate_result, export_sarif
+            win_uri = "src" + chr(92) + "formal" + chr(92) + "Bad.lean"
+            win_findings = findings_from_gate_result(
+                {"verdict": "REJECT", "primary_code": "REJECT_LEAN_SORRY", "violations": ["REJECT_LEAN_SORRY"], "findings": [{"code": "REJECT_LEAN_SORRY", "message": "sorry", "line": 1}]},
+                artifact_uri=win_uri,
+                source="theorem t : True := by sorry",
+            )
+            win_sarif = export_sarif(win_findings, tool_version="0.1.2")
+            uri = win_sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+            self.assertNotIn(chr(92), uri)
+            self.assertEqual(uri, "src/formal/Bad.lean")
 
 
 if __name__ == "__main__":

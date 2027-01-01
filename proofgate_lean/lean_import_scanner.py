@@ -55,11 +55,73 @@ _TOML_SRCDIR_RE = re.compile(r'^\s*srcDir\s*=\s*"([^"]+)"', re.MULTILINE)
 _LEAN_SRCDIR_RE = re.compile(r'srcDir\s*:=\s*"([^"]+)"')
 
 
+_CHAR_LIT_AT_RE = re.compile(
+    r"^'(?:\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|u\{[0-9a-fA-F]{1,6}\}|.)|[^'\\\n])'"
+)
+_NON_IMPORT_DECL_STARTERS: frozenset[str] = frozenset(
+    {
+        "set_option",
+        "open",
+        "namespace",
+        "section",
+        "end",
+        "variable",
+        "variables",
+        "universe",
+        "universes",
+        "export",
+        "theorem",
+        "lemma",
+        "def",
+        "abbrev",
+        "opaque",
+        "axiom",
+        "constant",
+        "example",
+        "inductive",
+        "structure",
+        "class",
+        "instance",
+        "deriving",
+        "attribute",
+        "local",
+        "scoped",
+        "noncomputable",
+        "protected",
+        "unsafe",
+        "partial",
+        "mutual",
+        "initialize",
+        "builtin_initialize",
+        "elab",
+        "elab_rules",
+        "macro",
+        "macro_rules",
+        "syntax",
+        "declare_syntax_cat",
+        "notation",
+        "infix",
+        "infixl",
+        "infixr",
+        "prefix",
+        "postfix",
+        "run_meta",
+        "run_cmd",
+        "simproc",
+        "dsimproc",
+        "simproc_decl",
+        "dsimproc_decl",
+    }
+)
+
+
 def strip_lean_comments_preserve_newlines(source: str) -> str:
     """Strip Lean 4 `--` line comments and nested `/- ... -/` block comments.
 
     Preserves newlines so 1-indexed line numbers stay exact for import diagnostics.
-    String literals (`"..."`) and char literals (`'...'`) are preserved verbatim.
+    Distinguishes trailing identifier primes (`SafeHelper'`) and guillemet identifiers
+    (`«...»`) from closed single-line character literals (`'a'`) so primes can never
+    swallow subsequent comments or import directives.
     """
     out: List[str] = []
     i = 0
@@ -67,7 +129,6 @@ def strip_lean_comments_preserve_newlines(source: str) -> str:
     block_depth = 0
     in_line_comment = False
     in_string = False
-    in_char = False
 
     while i < n:
         ch = source[i]
@@ -108,17 +169,6 @@ def strip_lean_comments_preserve_newlines(source: str) -> str:
             i += 1
             continue
 
-        if in_char:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(source[i + 1])
-                i += 2
-                continue
-            if ch == "'":
-                in_char = False
-            i += 1
-            continue
-
         if ch == "-" and nxt == "-":
             in_line_comment = True
             out.append("  ")
@@ -131,17 +181,29 @@ def strip_lean_comments_preserve_newlines(source: str) -> str:
             i += 2
             continue
 
+        if ch == "\u00ab":
+            j = i + 1
+            while j < n and source[j] != "\u00bb" and source[j] != "\n":
+                j += 1
+            if j < n and source[j] == "\u00bb":
+                out.append(source[i : j + 1])
+                i = j + 1
+                continue
+
         if ch == '"':
             in_string = True
             out.append(ch)
             i += 1
             continue
 
-        if ch == "'":
-            in_char = True
-            out.append(ch)
-            i += 1
-            continue
+        prev_ch = source[i - 1] if i > 0 else " "
+        if ch == "'" and not (prev_ch.isalnum() or prev_ch in "_)'\u00bb"):
+            m_ch = _CHAR_LIT_AT_RE.match(source[i:])
+            if m_ch:
+                lit = m_ch.group(0)
+                out.append(lit)
+                i += len(lit)
+                continue
 
         out.append(ch)
         i += 1
@@ -175,64 +237,98 @@ def _validate_module_name(raw_name: str) -> Tuple[Optional[Tuple[str, ...]], Opt
 def extract_lean_imports(source: str) -> Tuple[List[Tuple[str, int]], List[Dict[str, Any]]]:
     """Extract `(module_name, line_no)` pairs from a Lean 4 file header.
 
-    Supports Lean 4.x and 4.22+/4.37 header syntax:
-    - Optional `module` and `prelude` header lines
-    - `[public|private] [meta] import [all] Mod1 [Mod2 ...]`
-    - Stops at the first non-header line (declaration, `open`, `namespace`, etc.)
+    Supports single-line and multi-line Lean 4.x / 4.22+ / 4.37 header syntax:
+    - Optional `module` (including `public module`) and `prelude` header directives
+    - `[public|private|meta]* import [all] Mod1 [Mod2 ...]` across single or multiple lines
+    - Stops cleanly at the first non-import declaration/command token.
     """
     stripped = strip_lean_comments_preserve_newlines(source)
+    toks: List[Tuple[str, int]] = []
+    for line_no, raw_line in enumerate(stripped.splitlines(), start=1):
+        for tok in raw_line.split():
+            toks.append((tok, line_no))
+
     imports: List[Tuple[str, int]] = []
     malformed: List[Dict[str, Any]] = []
+    n = len(toks)
+    pos = 0
 
-    for line_no, raw_line in enumerate(stripped.splitlines(), start=1):
-        line = raw_line.strip()
-        if not line:
+    while pos < n:
+        tok, line_no = toks[pos]
+        if tok in _HEADER_SKIP_KEYWORDS:
+            pos += 1
             continue
-        tokens = line.split()
-        if not tokens:
+        if tok == "public" and pos + 1 < n and toks[pos + 1][0] == "module":
+            pos += 2
             continue
 
-        if len(tokens) == 1 and tokens[0] in _HEADER_SKIP_KEYWORDS:
-            continue
+        p = pos
+        while p < n and toks[p][0] in _IMPORT_PREFIX_KEYWORDS:
+            p += 1
 
-        idx = 0
-        while idx < len(tokens) and tokens[idx] in _IMPORT_PREFIX_KEYWORDS:
-            idx += 1
-
-        if idx >= len(tokens) or tokens[idx] != "import":
+        if p >= n or toks[p][0] != "import":
             break
 
-        idx += 1
-        if idx < len(tokens) and tokens[idx] == "all":
-            idx += 1
+        imp_line = toks[p][1]
+        p += 1
+        if p < n and toks[p][0] == "all":
+            p += 1
 
-        mod_tokens = tokens[idx:]
-        if not mod_tokens:
+        # Collect module tokens belonging to this `import` directive.
+        # Same-line tokens belong to this `import` unless a new `import` keyword starts;
+        # if no module appeared on the `import` line, allow newline continuation to the
+        # module token(s) on the next non-empty header line (valid Lean 4 grammar).
+        mod_entries: List[Tuple[str, int]] = []
+        target_line: Optional[int] = None
+        while p < n:
+            cand, cand_line = toks[p]
+            # Check if a new `[public|private|meta]* import` or header/body keyword starts
+            q = p
+            while q < n and toks[q][0] in _IMPORT_PREFIX_KEYWORDS:
+                q += 1
+            if q < n and toks[q][0] == "import":
+                break
+            if (
+                cand in _NON_IMPORT_DECL_STARTERS
+                or cand in _HEADER_SKIP_KEYWORDS
+                or cand.startswith("#")
+                or cand.startswith("@")
+            ):
+                break
+            if target_line is None:
+                target_line = cand_line
+            elif cand_line != target_line:
+                break
+            mod_entries.append((cand, cand_line))
+            p += 1
+
+        pos = p
+        if not mod_entries:
             malformed.append(
                 {
                     "code": "REJECT_IMPORT_PATH_TRAVERSAL",
-                    "message": f"Malformed empty import directive at line {line_no}",
-                    "line": line_no,
+                    "message": f"Malformed empty import directive at line {imp_line}",
+                    "line": imp_line,
                     "column": 1,
                     "level": "error",
                 }
             )
             continue
 
-        for tok in mod_tokens:
-            segs, err = _validate_module_name(tok)
+        for mod_tok, mod_line in mod_entries:
+            segs, err = _validate_module_name(mod_tok)
             if err is not None or segs is None:
                 malformed.append(
                     {
                         "code": "REJECT_IMPORT_PATH_TRAVERSAL",
-                        "message": err or f"Invalid import module name {tok!r}",
-                        "line": line_no,
+                        "message": err or f"Invalid import module name {mod_tok!r}",
+                        "line": mod_line,
                         "column": 1,
                         "level": "error",
                     }
                 )
             else:
-                imports.append((".".join(segs), line_no))
+                imports.append((".".join(segs), mod_line))
 
     return imports, malformed
 
@@ -510,6 +606,7 @@ def scan_lean_transitive_imports(
     helper_kwargs = dict(check_kwargs or {})
     # Imported library/helper modules are not expected to embed `#print axioms`.
     helper_kwargs["require_print_axioms"] = False
+    helper_kwargs["check_spec_bridge"] = False
 
     violations: Set[str] = set()
     findings: List[Dict[str, Any]] = []
