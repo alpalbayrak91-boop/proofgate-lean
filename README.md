@@ -19,6 +19,8 @@ Fast, zero-dependency Lean 4 pre-build static policy gate with fail-closed trans
 
 ## Install or run in one command
 
+> **PyPI package name note:** The standalone PyPI distribution name for this tool is **`proofgate-lean`** (pending initial PyPI Trusted Publisher upload; install directly from the tagged GitHub archive below today). Do **not** run `pip install proofgate` — the bare `proofgate` package on PyPI belongs to an unrelated third-party blockchain project.
+
 ```bash
 # Zero-install one-liner with uvx (works without git installed):
 uvx --from "https://github.com/alpalbayrak91-boop/proofgate-lean/archive/refs/tags/v0.1.2.tar.gz" proofgate-lean --version
