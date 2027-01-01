@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use proofgate-lean, please cite this software."
+title: "proofgate-lean: Zero-dependency Lean 4 pre-build static policy gate"
+type: software
+authors:
+  - family-names: Albayrak
+    given-names: Alp
+    orcid: "https://orcid.org/0009-0008-9737-4477"
+version: 0.1.2
+date-released: "2027-01-01"
+license: MIT
+repository-code: "https://github.com/alpalbayrak91-boop/proofgate-lean"
+url: "https://github.com/alpalbayrak91-boop/proofgate-lean"
+keywords:
+  - lean4
+  - formal-verification
+  - static-analysis
+  - sarif

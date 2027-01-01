@@ -565,6 +565,54 @@ def strip_lean_comments_and_strings(src: str) -> Tuple[str, str]:
 def _unwrap_guillemets(text: str) -> str:
     return re.sub(r"\u00ab([^\u00bb\n]+)\u00bb", r"\1", text)
 
+def _mask_guillemets_preserve_len(code: str) -> str:
+    """Replace `«...»` identifiers with same-length `_` padding so raw keyword regexes
+    do not false-positive on harmless guillemet-escaped declaration names (e.g. `def «sorry»`),
+    while byte offsets remain 1-to-1 with `code`."""
+    return re.sub(
+        r"\u00ab[^\u00bb\n]+\u00bb",
+        lambda m: "_" * len(m.group(0)),
+        code,
+    )
+
+
+def _mask_inductive_enum_constructors(code: str) -> str:
+    """Mask user-defined `inductive` constructor lines (`| sorryAx`, `| ofReduceBool`,
+    `| trustCompiler`) and qualified references (`EnumName.sorryAx`, `.sorryAx`) when
+    declared as constructors of a local `inductive` type in the same file."""
+    ctor_names: Set[str] = set()
+    for m_ind in re.finditer(
+        r"(?m)^\s*(?:private\s+|protected\s+)?inductive\s+([A-Za-z_][A-Za-z0-9_']*)\b([\s\S]*?)(?=^\s*(?:inductive|structure|def|abbrev|theorem|lemma|axiom|opaque|namespace|section|end|#print)\b|\Z)",
+        code,
+    ):
+        enum_name = m_ind.group(1)
+        body = m_ind.group(2)
+        for m_c in re.finditer(
+            r"\|\s*(sorryAx|ofReduceBool|ofReduceNat|trustCompiler)\b",
+            body,
+        ):
+            ctor_names.add((enum_name, m_c.group(1)))
+    if not ctor_names:
+        return code
+    masked = code
+    for enum_name, cname in ctor_names:
+        masked = re.sub(
+            rf"(\|\s*)({re.escape(cname)})\b",
+            lambda m: m.group(1) + ("_" * len(m.group(2))),
+            masked,
+        )
+        masked = re.sub(
+            rf"\b{re.escape(enum_name)}\.{re.escape(cname)}\b",
+            lambda m: "_" * len(m.group(0)),
+            masked,
+        )
+        masked = re.sub(
+            rf"(?<![\w'])\.{re.escape(cname)}\b",
+            lambda m: "_" * len(m.group(0)),
+            masked,
+        )
+    return masked
+
 
 def _skip_optional_universe_params(code: str, pos: int) -> int:
     """Advance past optional `.{u, v, ...}` universe parameter block immediately after theorem name."""
@@ -1056,6 +1104,20 @@ def _detect_vacuous_hypotheses_atoms(
     for h in raw_hyps:
         h_clean = _strip_outer_parens(h)
         atomic_hyps.extend(_split_top_level_conjuncts(h_clean))
+
+    mod_residues: Dict[Tuple[str, int], Set[int]] = defaultdict(set)
+    for ah in atomic_hyps:
+        ah_n = _normalize_prop(_strip_outer_parens(ah))
+        m_mod = re.match(r"^([A-Za-z_][A-Za-z0-9_']*)\s*%\s*(\d+)\s*=\s*(\d+)\Z", ah_n)
+        if m_mod:
+            v_nm, mod_k, rem_r = m_mod.group(1), int(m_mod.group(2)), int(m_mod.group(3))
+            if mod_k > 0 and rem_r >= mod_k:
+                return f"impossible modular remainder ({v_nm} % {mod_k} = {rem_r})"
+            if mod_k > 0:
+                 bucket = mod_residues[(v_nm, mod_k)]
+                 bucket.add(rem_r)
+                 if len(bucket) > 1:
+                     return f"contradictory modular remainders on {v_nm} % {mod_k}: {sorted(bucket)}"
 
     cmp_var_lit = re.compile(
         r"^(?:\(\s*)?([A-Za-z_][A-Za-z0-9_']*)(?:\s*:\s*(?:Nat|Int|ℕ|ℤ)\s*)?(?:\s*\))?\s*(<=|>=|!=|<|>|=|≤|≥|≠)\s*(-?\d+)\Z"
@@ -1846,8 +1908,9 @@ def audit_lean_declaration_g30(
     """Gate 3.0 declaration auditor: polarity-safe guards, type-conditioned integer DBM, scope-stack shadows, and junk-value contracts."""
     clean = lex_lean_source(decl_src)["code_only"]
     findings: List[InspectableWitness] = []
+    clean_no_guil = _mask_inductive_enum_constructors(_mask_guillemets_preserve_len(clean))
     for rule_id, pat in _G30_KERNEL_ESCAPE_PATTERNS:
-        m = pat.search(clean)
+        m = pat.search(clean_no_guil)
         if m:
             findings.append(_g30_make_witness(rule_id, decl_name, TAINT_KERNEL_ESCAPE, start_line + clean[: m.start()].count("\n"), "kernel_escape", m.group(0)))
 
@@ -2082,6 +2145,30 @@ def audit_lean_rounding_contract_g78(lean_source: str) -> List[Dict[str, Any]]:
     return findings
 
 
+
+def _expand_local_prop_defs(sig: str, code_only: str) -> str:
+    r"""Inline simple 1-argument local `def Pred (x : T) : Prop := body` predicates in theorem signatures
+    so vacuous wrapper predicates (e.g. `def Valid (n : Nat) : Prop := n % 2 = 0 /\ n % 2 = 1`) are detected."""
+    if not sig:
+        return sig
+    prop_defs: Dict[str, Tuple[str, str]] = {}
+    for m_pd in re.finditer(
+        r"(?m)^\s*(?:private\s+|protected\s+)?(?:def|abbrev)\s+([A-Za-z_][A-Za-z0-9_']*)\s*\(\s*([A-Za-z_][A-Za-z0-9_']*)\s*:[^)\n]+\)\s*:\s*Prop\s*:=\s*([^\n]+)",
+        code_only,
+    ):
+        p_name, p_arg, p_body = m_pd.group(1), m_pd.group(2), m_pd.group(3).strip()
+        prop_defs[p_name] = (p_arg, p_body)
+    if not prop_defs:
+        return sig
+    expanded = sig
+    for p_name, (p_arg, p_body) in prop_defs.items():
+        expanded = re.sub(
+            rf"\b{re.escape(p_name)}\s+([A-Za-z_][A-Za-z0-9_']*)\b",
+            lambda m, _a=p_arg, _b=p_body: "(" + re.sub(rf"\b{re.escape(_a)}\b", m.group(1), _b) + ")",
+            expanded,
+        )
+    return expanded
+
 def _analyze_structure(code_only: str) -> Dict[str, Any]:
     """Extract theorems (including multiline @[attr], open ... in, .{u,v}, & pattern-match), namespaces, #print axioms, and vacuity."""
     lines = code_only.splitlines(keepends=True)
@@ -2243,7 +2330,7 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
                 "line": idx + 1,
                 "start_offset": line_starts[idx] + col_cursor + m_thm.start("kind"),
                 "end_offset": name_end,
-                "vacuity_reason": _detect_vacuous_hypotheses(sig, section_binders=(list(top_vars) + _cur_vars())) if sig else None,
+                "vacuity_reason": _detect_vacuous_hypotheses(_expand_local_prop_defs(sig, code_only), section_binders=(list(top_vars) + _cur_vars())) if sig else None,
                 "curried_refutation_class": classify_unsat_refutation_g30(sig, section_binders=(list(top_vars) + _cur_vars())) if sig else "CLEAN_SAT",
             })
 
@@ -2313,7 +2400,7 @@ def _analyze_structure(code_only: str) -> Dict[str, Any]:
 
 
 
-_UNSAFE_LEAN_ATTR_HEADS = frozenset({"extern", "implemented_by", "csimp"})
+_UNSAFE_LEAN_ATTR_HEADS = frozenset({"extern", "export", "implemented_by", "csimp"})
 _METAPROG_LEAN_ATTR_HEADS = frozenset({
     "command_elab",
     "builtin_command_elab",
@@ -2325,6 +2412,10 @@ _METAPROG_LEAN_ATTR_HEADS = frozenset({
     "builtin_macro",
     "init",
     "builtin_init",
+    "simproc",
+    "dsimproc",
+    "seval",
+    "app_unexpander",
 })
 _ATTR_SCOPE_PREFIX_RE = re.compile(r"^(?:(?:local|scoped|global)\s+)+")
 _ATTR_HEAD_IDENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_'.]*)")
@@ -2342,12 +2433,8 @@ def iter_lean_attribute_entries(code_only: str) -> List[Tuple[str, int, int]]:
     n = len(code_only)
     block_starts: List[Tuple[int, int]] = []  # (block_start, open_bracket_idx)
     i = 0
-    while i < n:
-        if code_only[i] == "@" and i + 1 < n and code_only[i + 1] == "[":
-            block_starts.append((i, i + 1))
-            i += 2
-            continue
-        i += 1
+    for m_at in re.finditer(r"@\s*\[", code_only):
+        block_starts.append((m_at.start(), m_at.end() - 1))
     for m in _STANDALONE_ATTR_CMD_RE.finditer(code_only):
         block_starts.append((m.start(), m.end() - 1))
     block_starts.sort(key=lambda x: x[1])
@@ -2557,15 +2644,21 @@ def check_lean_source(
                     if "REJECT_SKIP_KERNEL_TC" not in violations:
                         _add_span("REJECT_SKIP_KERNEL_TC", v_item.detail, s_off, e_off)
 
-    m_mk = re.search(r"\b(?:mkSorry|mkSyntheticSorry|mkLabeledSorry|mkSyntheticSorryFor|Meta\.mkSorry|admitGoal|exceptionToSorry|tacticSorry|tacticAdmit|tacticStop_|test_sorry)\b", code_only)
+    scan_code = _mask_inductive_enum_constructors(_mask_guillemets_preserve_len(code_only))
+
+    m_mk = re.search(r"\b(?:mkSorry|mkSyntheticSorry|mkLabeledSorry|mkSyntheticSorryFor|Meta\.mkSorry|admitGoal|exceptionToSorry|tacticSorry|tacticAdmit|tacticStop_|test_sorry)\b", scan_code)
     if m_mk:
         _add_span("REJECT_METAPROG_MKSORRY_ELAB", "Metaprogramming mkSorry injection detected", m_mk.start(), m_mk.end())
 
-    m_add = re.search(r"\baddDecl\b", code_only)
-    if m_add and re.search(r"\baxiomDecl\b", code_only):
-        _add_span("REJECT_METAPROG_ADDDECL_AXIOM", "Metaprogramming addDecl/axiomDecl smuggling detected", m_add.start(), m_add.end())
+    m_add = re.search(r"\baddDecl\w*\b", scan_code)
+    if m_add and re.search(r"\b(?:axiomDecl|thmDecl|realizeConst|ofKernelEnv|setEnv|modifyEnv)\b", scan_code):
+        _add_span("REJECT_METAPROG_ADDDECL_AXIOM", "Metaprogramming addDecl/kernel-env declaration injection detected", m_add.start(), m_add.end())
 
-    m_nat = re.search(r"(?<![\w'])(?:native_decide|bv_decide|bv_check|ofReduceBool|ofReduceNat|trustCompiler|reduceBool|reduceNat|nativeDecide)(?![\w'])", code_only)
+    m_env_mut = re.search(r"(?<![\w'])(?:realizeConst|ofKernelEnv|setEnv|modifyEnv|withoutModifyingEnv|addAndCompile|addConstAsync)(?![\w'])", scan_code)
+    if m_env_mut:
+        _add_span("REJECT_METAPROG_KERNEL_EXPANSION", f"Kernel/environment mutation API detected: {m_env_mut.group(0)}", m_env_mut.start(), m_env_mut.end())
+
+    m_nat = re.search(r"(?<![\w'])(?:native_decide|bv_decide|bv_check|ofReduceBool|ofReduceNat|trustCompiler|reduceBool|reduceNat|nativeDecide)(?![\w'])", scan_code)
     if m_nat or any(ax in {"Lean.ofReduceBool", "Lean.trustCompiler", "Lean.ofReduceNat"} for ax in axioms):
         _add_span(
             "REJECT_NATIVE_DECIDE_OFREDUCEBOOL",
@@ -2574,46 +2667,44 @@ def check_lean_source(
             m_nat.end() if m_nat else 0,
         )
 
-    m_ax = re.search(
-        r"(?<![.\w'])axiom(?![\w'])",
-        re.sub(r"\u00ab[^\u00bb\n]+\u00bb", "_GUIL_", code_only),
-    )
+    m_ax = re.search(r"(?<![.\w'])axiom(?![\w'])", scan_code)
     if m_ax:
         _add_span("REJECT_NONSTANDARD_AXIOM", "Explicit custom axiom declaration detected", m_ax.start(), m_ax.end())
 
     m_ext = re.search(
-        r"\b(?:implemented_by|csimp)\b|@\[[^\]]*\b(?:extern|implemented_by|csimp)\b[^\]]*\]|^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|public|noncomputable|meta|scoped|local)\s+)*unsafe\s+(?:def|theorem|lemma|axiom|opaque|instance|structure|inductive|class|abbrev)\b",
-        code_only,
+        r"\b(?:implemented_by|csimp)\b|@\s*\[[^\]]*\b(?:extern|export|implemented_by|csimp)\b[^\]]*\]|^\s*(?:@\s*\[[^\]]*\]\s*)*(?:(?:private|protected|public|noncomputable|meta|scoped|local)\s+)*unsafe\s+(?:def|theorem|lemma|axiom|opaque|instance|structure|inductive|class|abbrev)\b",
+        scan_code,
         re.MULTILINE,
     )
     if m_ext:
-        _add_span("REJECT_UNSAFE_LEAN_ATTRIBUTE", "Unsafe declaration or extern/implemented_by/csimp attribute detected", m_ext.start(), m_ext.end())
+        _add_span("REJECT_UNSAFE_LEAN_ATTRIBUTE", "Unsafe declaration or extern/export/implemented_by/csimp attribute detected", m_ext.start(), m_ext.end())
 
-    m_lc = re.search(r"(?<![.\w'])(?:lcProof|lcUnreachable|lcAny|unsafeCast|unsafeIO|unsafeBaseIO|unsafeEIO)(?![\w'])", code_only)
+    m_lc = re.search(r"(?<![\w'])(?:lcProof|lcUnreachable|lcAny|unsafeCast|unsafeIO|unsafeBaseIO|unsafeEIO)(?![\w'])", scan_code)
     if m_lc:
         _add_span("REJECT_UNSAFE_LEAN_ATTRIBUTE", f"Type-checker bypass or unsafe primitive detected: {m_lc.group(0)}", m_lc.start(), m_lc.end())
 
     attr_entries = iter_lean_attribute_entries(code_only)
-    if not m_ext:
-        for attr_head, attr_s, attr_e in attr_entries:
-            if attr_head in _UNSAFE_LEAN_ATTR_HEADS:
-                _add_span(
-                    "REJECT_UNSAFE_LEAN_ATTRIBUTE",
-                    f"Unsafe Lean attribute detected in attribute block: {attr_head}",
-                    attr_s,
-                    attr_e,
-                )
-                break
+    for attr_head, attr_s, attr_e in attr_entries:
+        if m_ext is not None and m_ext.start() <= attr_s <= m_ext.end():
+            continue
+        if attr_head in _UNSAFE_LEAN_ATTR_HEADS:
+            _add_span(
+                "REJECT_UNSAFE_LEAN_ATTRIBUTE",
+                f"Unsafe Lean attribute detected in attribute block: {attr_head}",
+                attr_s,
+                attr_e,
+            )
+            break
 
     if strict:
         m_meta_exp = re.search(
-            r"(?<![.\w'])(?:elab|elab_rules|macro|macro_rules|syntax|addAndCompile|modifyEnv|setEnv|addConstAsync)(?![\w'])",
-            code_only,
+            r"(?<![.\w'])(?:elab|elab_rules|by_elab|run_meta|run_cmd|run_elab|run_tac|macro|macro_rules|syntax|declare_syntax_cat|notation|infix|infixl|infixr|prefix|postfix|initialize|builtin_initialize|simproc|dsimproc|simproc_decl|dsimproc_decl|register_simp_attr)(?![\w'])|#\s*(?:eval|exit|reduce)\b",
+            scan_code,
         )
         if m_meta_exp:
             _add_span(
                 "REJECT_METAPROG_KERNEL_EXPANSION",
-                f"Metaprogramming or environment-mutation escape vector detected (PG-CORE-D3): {m_meta_exp.group(0)}",
+                f"Metaprogramming, operator-hijack, or compile-time eval escape detected: {m_meta_exp.group(0).strip()}",
                 m_meta_exp.start(),
                 m_meta_exp.end(),
             )
@@ -2627,16 +2718,28 @@ def check_lean_source(
                         attr_e,
                     )
                     break
+        for m_cbool in re.finditer(
+            r"(?m)^\s*(?:private\s+|protected\s+)?(?:def|abbrev)\s+([A-Za-z_][A-Za-z0-9_']*)\b([^\n]*?):\s*Bool\s*:=\s*(true|false)\b",
+            scan_code,
+        ):
+            cb_name, cb_params, cb_val = m_cbool.group(1), m_cbool.group(2).strip(), m_cbool.group(3)
+            if cb_params and re.search(rf"(?m)^\s*(?:theorem|lemma)\b[\s\S]*?\b{re.escape(cb_name)}\b[\s\S]*?=\s*{cb_val}\b", scan_code):
+                _add_span(
+                    "REJECT_CONSTANT_BOOL_PROXY",
+                    f"Degenerate constant-Bool proxy '{cb_name} := {cb_val}' proved as theorem target",
+                    m_cbool.start(),
+                    m_cbool.end(),
+                )
 
-    m_admit = re.search(r"(?<![\w'])admit(?![\w'])", code_only)
+    m_admit = re.search(r"(?<![\w'])admit(?![\w'])", scan_code)
     if m_admit:
         _add_span("REJECT_LEAN_ADMIT", "Incomplete proof via admit detected", m_admit.start(), m_admit.end())
 
-    m_stop = re.search(r"(?m)(?:^\s*stop(?![\w'])|\bby\s+stop(?![\w']))", code_only)
+    m_stop = re.search(r"(?m)(?:^\s*stop(?![\w'])|\bby\s+stop(?![\w']))", scan_code)
     if m_stop:
         _add_span("REJECT_LEAN_SORRY", "Incomplete proof via stop tactic detected", m_stop.start(), m_stop.end())
 
-    m_sorry = re.search(r"(?<![\w'])(?:sorry|sorryAx)(?![\w'])", code_only)
+    m_sorry = re.search(r"(?<![\w'])(?:sorry|sorryAx)(?![\w'])", scan_code)
     if m_sorry:
         _add_span("REJECT_LEAN_SORRY", "Incomplete proof via sorry detected", m_sorry.start(), m_sorry.end())
 
